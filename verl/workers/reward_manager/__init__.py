@@ -35,3 +35,15 @@ try:
     __all__.append("RateLimitedRewardManager")
 except ImportError:
     pass  # Optional dependency, may not be available
+
+# PARL reward manager (Kimi K2.5 §3). Imported here so the @register("parl")
+# decorator runs at package import time, making it discoverable via both the
+# legacy `verl.workers.reward_manager.get_reward_manager_cls` lookup and the
+# experimental `verl.experimental.reward_loop.reward_manager.get_reward_manager_cls`
+# lookup used by `verl.trainer.ppo.reward.load_reward_manager`.
+try:
+    from .parl import PARLRewardManager  # noqa: F401
+
+    __all__.append("PARLRewardManager")
+except ImportError:
+    pass

@@ -28,3 +28,14 @@ __all__ = [
     "register",
     "get_reward_manager_cls",
 ]
+
+# PARL (Kimi K2.5 §3) reward manager. Imported here so the @register("parl")
+# decorator runs at package import time and is discoverable via
+# ``get_reward_manager_cls("parl")``. Imported lazily after the registry
+# definitions above to avoid circular-import surprises during partial loads.
+try:
+    from verl.workers.reward_manager.parl import PARLRewardManager  # noqa: F401
+
+    __all__.append("PARLRewardManager")
+except ImportError:
+    pass
