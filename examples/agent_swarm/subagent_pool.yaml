@@ -1,0 +1,52 @@
+# PARL sub-agent pool (Kimi K2.5 §3, §E.8).
+#
+# Each entry registers a frozen sub-agent type the orchestrator can spawn at
+# runtime via `assign_task(agent=NAME, prompt=...)`. The orchestrator can also
+# create new types on the fly via `create_subagent(name, system_prompt)`,
+# which inherits the *first* entry's backend and sampling defaults.
+#
+# v1 binding: all entries share the orchestrator's own LLMServerClient. To
+# bind to a separate frozen-checkpoint cluster in production, replace this
+# pool's loader with one that constructs a dedicated `LLMServerClient` per
+# entry (see `verl.experimental.agent_swarm.orchestrator_agent_loop._load_pool_yaml`).
+
+subagents:
+  - name: researcher
+    description: >-
+      Domain researcher. Reads sources, extracts factual claims, returns a
+      structured summary with citations.
+    system_prompt: |
+      You are a meticulous domain researcher. Given a research task, gather
+      information from your tools, cross-check sources, and return a concise
+      structured summary. Cite each claim with [^index^].
+    sampling_params:
+      temperature: 0.6
+      top_p: 0.95
+    allowed_tools: null
+    max_steps: 16
+
+  - name: verifier
+    description: >-
+      Fact verifier. Given a candidate answer + supporting evidence, returns
+      pass/fail plus a short justification.
+    system_prompt: |
+      You are a strict fact verifier. Given a claim and supporting evidence,
+      decide whether the evidence directly supports the claim. Return PASS or
+      FAIL plus a one-sentence reason.
+    sampling_params:
+      temperature: 0.0
+      top_p: 1.0
+    allowed_tools: null
+    max_steps: 8
+
+  - name: web_developer
+    description: >-
+      Builds a static HTML/JS deliverable from a structured spec.
+    system_prompt: |
+      You are a senior front-end engineer. Given a spec, return a single
+      self-contained HTML document that satisfies it. No external assets.
+    sampling_params:
+      temperature: 0.5
+      top_p: 0.95
+    allowed_tools: null
+    max_steps: 24

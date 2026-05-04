@@ -1,0 +1,8 @@
+# Registers the PARL OrchestratorAgentLoop with the AgentLoopWorker.
+#
+# Pass via:
+#   actor_rollout_ref.rollout.agent.agent_loop_config_path=examples/agent_swarm/agent_loop_registry.yaml
+#   actor_rollout_ref.rollout.agent.default_agent_loop=orchestrator_agent
+
+- name: orchestrator_agent
+  _target_: verl.experimental.agent_swarm.orchestrator_agent_loop.OrchestratorAgentLoop
