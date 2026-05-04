@@ -108,6 +108,7 @@ class AdvantageEstimator(str, Enum):
     OPTIMAL_TOKEN_BASELINE = "optimal_token_baseline"
     TIR_OPTIMAL_TOKEN_BASELINE = "tir_optimal_token_baseline"
     GDPO = "gdpo"
+    PARL = "parl"
 
 
 ADV_ESTIMATOR_REGISTRY: dict[str, Any] = {}
@@ -329,6 +330,37 @@ def compute_grpo_outcome_advantage(
         scores = scores.unsqueeze(-1) * response_mask
 
     return scores, scores
+
+
+@register_adv_est(AdvantageEstimator.PARL)  # Kimi K2.5 §4.4.2: group-mean baseline (no std)
+def compute_parl_outcome_advantage(
+    token_level_rewards: torch.Tensor,
+    response_mask: torch.Tensor,
+    index: np.ndarray,
+    epsilon: float = 1e-6,
+    config: Optional[AlgoConfig] = None,
+    **_: Any,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Group-mean-baseline advantage used by PARL (Kimi K2.5 §4.4.2).
+
+    The K2.5 RL objective subtracts the per-prompt mean reward
+        r̄(x) = (1/K) Σ_j r(x, y_j)
+    from each rollout's scalar reward and broadcasts the resulting
+    per-trajectory scalar across response tokens (gated by response_mask).
+
+    This is exactly Dr.GRPO (GRPO without std normalisation), so we delegate
+    to ``compute_grpo_outcome_advantage`` with ``norm_adv_by_std_in_grpo=False``.
+    Trailing kwargs forwarded by the trainer (e.g. ``rollout_is_weights``) are
+    accepted and ignored.
+    """
+    return compute_grpo_outcome_advantage(
+        token_level_rewards=token_level_rewards,
+        response_mask=response_mask,
+        index=index,
+        epsilon=epsilon,
+        norm_adv_by_std_in_grpo=False,
+        config=config,
+    )
 
 
 @register_adv_est(AdvantageEstimator.GRPO_VECTORIZED)
@@ -1367,6 +1399,113 @@ def compute_policy_loss_vanilla(
         "actor/pg_clipfrac_lower": pg_clipfrac_lower.detach().item(),
     }
     return pg_loss, pg_metrics
+
+
+@register_policy_loss("k25_token_clip")
+def compute_policy_loss_k25_token_clip(
+    old_log_prob: torch.Tensor,
+    log_prob: torch.Tensor,
+    advantages: torch.Tensor,
+    response_mask: torch.Tensor,
+    loss_agg_mode: str = "token-mean",
+    config: Optional[ActorConfig] = None,
+    rollout_is_weights: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, dict[str, Any]]:
+    """Kimi K2.5 §4.4.2 policy loss: token-level log-ratio clipping with τ regulariser.
+
+    Differences from ``compute_policy_loss_vanilla``:
+
+    - Clipping band is on the *log* ratio, not the ratio: keep the policy
+      gradient term only for tokens whose ``log(π_θ / π_old)`` falls inside
+      ``[α, β]``. Tokens outside the band are gradient-masked, regardless of
+      the sign of the advantage. This is a strict gradient-mask, not the
+      ``max(...)`` trick of standard PPO.
+    - Adds a stabilisation term ``τ · (log-ratio)^2`` aggregated over the full
+      response mask. The paper finds this essential for long-horizon
+      multi-step tool-use stability.
+
+    Hyperparameters (read from ``config.policy_loss``):
+        ``k25_alpha`` (negative, default ``-0.2``): lower log-ratio bound.
+        ``k25_beta``  (positive, default ``+0.2``): upper log-ratio bound.
+        ``k25_tau``   (positive, default ``1e-3``): regulariser coefficient.
+
+    Args:
+        old_log_prob:         (B, T) log-probabilities under π_old.
+        log_prob:             (B, T) log-probabilities under π_θ.
+        advantages:           (B, T) per-token advantages (typically broadcast
+                              of a per-trajectory group-mean baseline).
+        response_mask:        (B, T) 1 for trainable tokens, 0 for prompt /
+                              tool-response / sub-agent / padding tokens.
+        loss_agg_mode:        Forwarded to ``agg_loss``.
+        config:               ActorConfig instance.
+        rollout_is_weights:   Optional rollout-correction IS weights, applied
+                              multiplicatively to the policy-gradient term
+                              (consistent with vanilla loss behaviour).
+
+    Returns:
+        (loss_tensor, metrics_dict).
+    """
+    assert config is not None
+    assert not isinstance(config, AlgoConfig)
+    pol = config.policy_loss
+    # Use ``getattr`` so DictConfig access (which raises on missing) and dataclass
+    # access both work; defaults match PolicyLossConfig.
+    alpha = getattr(pol, "k25_alpha", -0.2)
+    beta = getattr(pol, "k25_beta", 0.2)
+    tau = getattr(pol, "k25_tau", 1e-3)
+
+    if not (alpha < 0 < beta):
+        raise ValueError(
+            f"k25_token_clip requires k25_alpha < 0 < k25_beta; got alpha={alpha}, beta={beta}"
+        )
+    if tau < 0:
+        raise ValueError(f"k25_token_clip requires k25_tau >= 0; got {tau}")
+
+    # log_ratio = log(π_θ / π_old). Clamp for fp16/bf16 numerical safety; matches
+    # the convention in compute_policy_loss_vanilla.
+    log_ratio = log_prob - old_log_prob
+    log_ratio = torch.clamp(log_ratio, min=-20.0, max=20.0)
+
+    # Gradient mask: 1 inside [α, β], 0 outside. The comparison ops produce a
+    # non-differentiable bool tensor, so the mask doesn't introduce gradients
+    # of its own — `pg_losses` becomes constant (= 0) at masked tokens.
+    with torch.no_grad():
+        in_band = (log_ratio >= alpha) & (log_ratio <= beta)
+        in_band_float = in_band.to(response_mask.dtype)
+        in_band_mask = response_mask * in_band_float
+
+    # Surrogate policy-gradient loss: -A · log_ratio. Standard REINFORCE with
+    # log-derivative trick; equivalent to PPO's -A · ratio in the linearised
+    # neighbourhood of log_ratio = 0 but cleaner to gradient-mask.
+    pg_losses = -advantages * log_ratio
+    if rollout_is_weights is not None:
+        pg_losses = pg_losses * rollout_is_weights
+
+    pg_loss = agg_loss(
+        loss_mat=pg_losses,
+        loss_mask=in_band_mask,
+        loss_agg_mode=loss_agg_mode,
+        **config.global_batch_info,
+    )
+
+    # τ · (log-ratio)² regulariser, on the *full* response mask (not the band).
+    tau_term = tau * log_ratio.pow(2)
+    tau_loss = agg_loss(
+        loss_mat=tau_term,
+        loss_mask=response_mask,
+        loss_agg_mode=loss_agg_mode,
+        **config.global_batch_info,
+    )
+    total_loss = pg_loss + tau_loss
+
+    pg_metrics = {
+        "actor/k25_in_band_frac": verl_F.masked_mean(in_band_float, response_mask).detach().item(),
+        "actor/k25_log_ratio_mean": verl_F.masked_mean(log_ratio, response_mask).detach().item(),
+        "actor/k25_pg_loss": pg_loss.detach().item(),
+        "actor/k25_tau_loss": tau_loss.detach().item(),
+        "actor/ppo_kl": verl_F.masked_mean(-log_ratio, response_mask).detach().item(),
+    }
+    return total_loss, pg_metrics
 
 
 @register_policy_loss("dppo_tv")
