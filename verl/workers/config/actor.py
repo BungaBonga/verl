@@ -81,13 +81,20 @@ class PolicyLossConfig(BaseConfig):
     The inheritance from BaseConfig provides omegaconf.DictConfig-like interface for a dataclass config.
 
     Args:
-        loss_mode (str): Loss function mode. Options: 'vanilla', 'clip-cov', 'kl-cov', 'gpg'.
+        loss_mode (str): Loss function mode. Options: 'vanilla', 'clip-cov', 'kl-cov', 'gpg',
+            'k25_token_clip', etc.
         clip_cov_ratio (float): Ratio of tokens to be clipped for clip-cov loss.
         clip_cov_lb (float): Lower bound for clip-cov loss.
         clip_cov_ub (float): Upper bound for clip-cov loss.
         kl_cov_ratio (float): Ratio of tokens to be applied KL penalty for kl-cov loss.
         ppo_kl_coef (float): KL divergence penalty coefficient.
         rollout_correction (RolloutCorrectionConfig): Configuration for rollout correction.
+        k25_alpha (float): Lower bound (negative) of the log-ratio band for the K2.5 token-level
+            clip loss (Kimi K2.5 §4.4.2). Tokens with log(pi_theta/pi_old) < k25_alpha are
+            gradient-masked.
+        k25_beta (float): Upper bound (positive) of the log-ratio band for the K2.5 token-level
+            clip loss. Tokens with log(pi_theta/pi_old) > k25_beta are gradient-masked.
+        k25_tau (float): Coefficient for the (log-ratio)^2 stabilizing penalty in the K2.5 loss.
     """
 
     loss_mode: str = "vanilla"
@@ -97,6 +104,9 @@ class PolicyLossConfig(BaseConfig):
     kl_cov_ratio: float = 0.0002
     ppo_kl_coef: float = 0.1
     rollout_correction: RolloutCorrectionConfig = field(default_factory=RolloutCorrectionConfig)
+    k25_alpha: float = -0.2
+    k25_beta: float = 0.2
+    k25_tau: float = 1e-3
 
 
 @dataclass

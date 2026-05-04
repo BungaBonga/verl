@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 from verl.base_config import BaseConfig
 
-__all__ = ["AlgoConfig", "FilterGroupsConfig", "KLControlConfig", "RolloutCorrectionConfig"]
+__all__ = ["AlgoConfig", "FilterGroupsConfig", "KLControlConfig", "PARLConfig", "RolloutCorrectionConfig"]
 
 
 @dataclass
@@ -37,6 +37,69 @@ class KLControlConfig(BaseConfig):
     kl_coef: float = 0.001
     horizon: int = 10000
     target_kl: float = 0.1
+
+
+@dataclass
+class PARLConfig(BaseConfig):
+    """Configuration for Parallel-Agent Reinforcement Learning (Kimi K2.5 §3).
+
+    PARL trains an orchestrator policy that dynamically spawns frozen specialised
+    sub-agents in parallel. The reward decomposes as
+        r_PARL = lambda1 * r_parallel + lambda2 * r_finish + r_perf
+    where lambda1, lambda2 are annealed to zero so the final policy optimises
+    only r_perf.
+
+    Args:
+        lambda1_init (float): Initial weight on r_parallel (instantiation reward).
+            Encourages the orchestrator to actually spawn sub-agents during early
+            training to escape the serial-collapse local optimum.
+        lambda2_init (float): Initial weight on r_finish (sub-agent finish-rate
+            reward). Discourages spurious parallelism / spawning sub-agents that
+            never produce a clean answer.
+        anneal_steps (int): Number of global training steps over which lambda1
+            and lambda2 decay to zero. Past this step they are pinned to 0.
+        anneal_mode (str): Anneal schedule. One of {"linear", "cosine"}.
+        subagent_pool_path (Optional[str]): Path (absolute or relative to verl
+            root) to a YAML file describing the frozen sub-agent pool. The schema
+            mirrors `verl.experimental.agent_swarm.SubagentSpec`.
+        critical_steps_budget (Optional[int]): Optional cap on critical steps
+            (sum_t [S_main^(t) + max_i S_sub,i^(t)]) used during *validation*
+            cutoffs. Not enforced during training. None disables.
+        r_parallel_mode (str): Formula used to compute r_parallel from the
+            recorded stages. The paper does not pin a specific formulation; we
+            expose three:
+              - "fraction_of_stages": fraction of stages that spawned a cohort
+                (default; bounded in [0, 1]).
+              - "count_normalised":   #spawned sub-agents / max_subagents_init
+                (rewards higher absolute parallelism, capped).
+              - "cohort_size_avg":    average cohort size across stages,
+                normalised by max_subagents_init.
+        max_subagents_init (int): Normaliser used by "count_normalised" and
+            "cohort_size_avg" modes. Has no effect under "fraction_of_stages".
+    """
+
+    lambda1_init: float = 0.1
+    lambda2_init: float = 0.05
+    anneal_steps: int = 500
+    anneal_mode: str = "linear"
+    subagent_pool_path: Optional[str] = None
+    critical_steps_budget: Optional[int] = None
+    r_parallel_mode: str = "fraction_of_stages"
+    max_subagents_init: int = 8
+
+    def __post_init__(self):
+        valid_modes = ("linear", "cosine")
+        if self.anneal_mode not in valid_modes:
+            raise ValueError(
+                f"PARLConfig.anneal_mode must be one of {valid_modes}; got {self.anneal_mode!r}"
+            )
+        valid_rp = ("fraction_of_stages", "count_normalised", "cohort_size_avg")
+        if self.r_parallel_mode not in valid_rp:
+            raise ValueError(
+                f"PARLConfig.r_parallel_mode must be one of {valid_rp}; got {self.r_parallel_mode!r}"
+            )
+        if self.anneal_steps <= 0:
+            raise ValueError(f"PARLConfig.anneal_steps must be positive; got {self.anneal_steps}")
 
 
 @dataclass
@@ -667,3 +730,7 @@ class AlgoConfig(BaseConfig):
     # gdpo_reward_weights: per-dimension weights for aggregation (default: equal weights).
     gdpo_reward_keys: Optional[list[str]] = None
     gdpo_reward_weights: Optional[list[float]] = None
+    # PARL (Parallel-Agent RL, Kimi K2.5 §3) settings. Set to None to disable; the
+    # PARLRewardManager activates only when this field is non-None and the
+    # `reward_manager: parl` selector is used.
+    parl: Optional[PARLConfig] = None

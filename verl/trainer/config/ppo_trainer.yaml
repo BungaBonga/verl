@@ -109,6 +109,14 @@ algorithm:
     # Power used for weight scaling in "pow" method
     weight_pow: 2.0
 
+  # PARL (Parallel-Agent RL, Kimi K2.5 §3) settings. Leave as null to disable.
+  # Activate by setting `algorithm.parl.lambda1_init=...` etc. on the CLI and
+  # selecting `reward_model.reward_manager=parl`,
+  # `actor_rollout_ref.rollout.agent.default_agent_loop=orchestrator_agent`,
+  # `actor_rollout_ref.actor.policy_loss.loss_mode=k25_token_clip`, and
+  # `algorithm.adv_estimator=parl`.
+  parl: null
+
 # config for the trainer
 trainer:
 
